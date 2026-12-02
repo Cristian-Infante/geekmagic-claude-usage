@@ -7,14 +7,21 @@ pub struct UsageError {
     pub message: String,
     /// You're signed out (or the session expired): signing in again fixes it.
     pub sign_in_needed: bool,
+    /// Claude Code answered, but its /usage has only the local cost summary, no plan limits. That is what it says to a session
+    /// that is signed out (as well as to an API key, which has none): it means "signed out" only for a provider that gave
+    /// limits before (see `UsageService::fetch`).
+    pub no_plan_limits: bool,
 }
 
 impl UsageError {
     pub fn new(message: impl Into<String>) -> Self {
-        Self { message: message.into(), sign_in_needed: false }
+        Self { message: message.into(), sign_in_needed: false, no_plan_limits: false }
     }
     pub fn sign_in(message: impl Into<String>) -> Self {
-        Self { message: message.into(), sign_in_needed: true }
+        Self { message: message.into(), sign_in_needed: true, no_plan_limits: false }
+    }
+    pub fn no_limits(message: impl Into<String>) -> Self {
+        Self { message: message.into(), sign_in_needed: false, no_plan_limits: true }
     }
 }
 

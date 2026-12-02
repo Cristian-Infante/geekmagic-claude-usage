@@ -43,6 +43,7 @@ def build_menu(app, open_logs) -> pystray.Menu:
             pystray.MenuItem("Iniciar sesión", pystray.Menu(
                 *(pystray.MenuItem(title, app.sign_in_action(key)) for key, title in titles.items()))),
             pystray.MenuItem("Notificaciones", app.toggle_notifications, checked=lambda _: notifications.enabled),
+            pystray.MenuItem("Pedir iniciar sesión si se cierra", app.toggle_auto_signin, checked=lambda _: notifications.auto_signin),
             pystray.MenuItem("Avisar cuando un agente termine o te espere", app.toggle_agent_events,
                              checked=lambda _: notifications.agent_events),
             pystray.MenuItem("Pausar al bloquear el PC", power.toggle_pause_on_lock, checked=lambda _: power.pause_on_lock),

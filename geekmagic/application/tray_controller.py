@@ -65,7 +65,8 @@ class TrayController:
         self.capture = ScreenCapture(self.screen, renderer, ui.ask_save_path, notify)
         self.backlight = Backlight(self.screen, notify, save, ui.refresh_menu, night_hours, night_level)
         self.power = Power(lock_sensor, self._refresh_title_and_menu, self._lock_changed, self.wake, self.stop, save)
-        self.signin = SignInCoordinator(providers, self.usage, self.screen, notify, self.wake, terminal)
+        self.signin = SignInCoordinator(providers, self.usage, self.screen, notify, self.wake, terminal,
+                                        lambda: self.notifications.auto_signin)
         self.usage.on_read = self.signin.on_read
         self.usage.on_failure = self._read_failed
         self.scheduler = Scheduler(
@@ -124,6 +125,7 @@ class TrayController:
         self.ui.refresh_menu()
         self.screen.note_click()  # abort any upload in flight: the device serves one request at a time
         in_background(self.screen.show_uploaded, key)
+        in_background(self.scheduler.preview_offline)  # no screen: the simulated one switches at once too
         if time.monotonic() - self.screen.last_upload.get(key, 0) > config.STALE_AFTER:
             self.wake.set()  # refresh the image we just switched to, once clicking settles
 
@@ -147,6 +149,17 @@ class TrayController:
     def open_simulator(self) -> None:
         """Menu: the simulated screen's window, whether or not the real one is there."""
         self.ui.show_simulator()
+
+    def logo_levels(self) -> list[tuple[str, float | None, float | None]]:
+        """What the logo's bars show, as (provider, session %, week %) as last read (None: nothing read yet): the provider on
+        screen, or in a view of both, both of them (four bars)."""
+        shown = list(self.providers) if self.view.mode else [self.view.provider]
+        readings = []
+        for key in shown:
+            good = self.usage.last_good.get(key)
+            usage = good[0] if good else None
+            readings.append((self.providers.titles[key], usage.current.pct if usage else None, usage.weekly.pct if usage else None))
+        return readings
 
     def toggle(self) -> None:
         """Left-click: on to the next provider. From a view of both it goes back to the provider you were on."""
@@ -184,6 +197,12 @@ class TrayController:
     def refresh_now(self) -> None:
         self.usage.reset_backoff()
         self.wake.set()
+
+    def toggle_auto_signin(self) -> None:
+        self.notifications.auto_signin = not self.notifications.auto_signin
+        log.info("sign-in prompts when a session closes %s", "on" if self.notifications.auto_signin else "off")
+        self.persistence.save()
+        self.ui.refresh_menu()
 
     def toggle_agent_events(self) -> None:
         self.notifications.agent_events = not self.notifications.agent_events

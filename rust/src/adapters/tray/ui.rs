@@ -62,7 +62,7 @@ impl TrayUi {
         let weak = Arc::downgrade(controller);
         let _ = self.controller.set(weak.clone());
         // the simulated screen shows the pictures the app draws for the device; a click in it goes on to the next provider
-        let (latest, click) = (weak.clone(), weak);
+        let (latest, click, levels) = (weak.clone(), weak.clone(), weak);
         let _ = self.simulator.set(SimulatorWindow::new(
             Arc::new(move || latest.upgrade().and_then(|app| app.screen.local.latest())),
             Arc::new(move || {
@@ -71,6 +71,7 @@ impl TrayUi {
                 }
             }),
             Arc::new(|| "GeekMagic (simulada)".to_string()),
+            Arc::new(move || levels.upgrade().map_or_else(Vec::new, |app| app.logo_levels())),
         ));
     }
 
@@ -292,6 +293,7 @@ impl TrayUiHandle {
             Action::ToggleDimOnLock => app.backlight.toggle_dim_on_lock(),
             Action::SignIn(key) => app.sign_in(&key),
             Action::ToggleNotifications => app.toggle_notifications(),
+            Action::ToggleAutoSignIn => app.toggle_auto_signin(),
             Action::ToggleAgentEvents => app.toggle_agent_events(),
             Action::TogglePauseOnLock => app.power.toggle_pause_on_lock(),
             Action::OpenLogs => {

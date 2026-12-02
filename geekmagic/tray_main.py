@@ -96,5 +96,13 @@ def main(argv: list[str] | None = None) -> None:
             AppKit.NSApplicationActivationPolicyAccessory
         ):
             logging.getLogger("tray").warning("could not hide Python Dock icon")
+    if sys.platform == "win32":
+        # Windows groups a program's windows in the taskbar by the name it goes by: without its own, the simulated screen
+        # would sit there as "Python", under Python's icon.
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("GeekMagic.Usage")
+        except Exception:
+            logging.getLogger("tray").warning("could not set the app's own taskbar identity", exc_info=True)
     from geekmagic.bootstrap import run_tray
     run_tray(args.ip, args.interval, args.animation, args.provider, args.night, args.night_brightness)

@@ -34,4 +34,10 @@ fn main() {
     println!("cargo:rerun-if-changed=src/adapters/render");
     println!("cargo:rerun-if-changed=src/core");
     println!("cargo:rerun-if-changed=assets");
+
+    // the program's own icon and name (the logo is shared with the Python app, in ../assets)
+    println!("cargo:rerun-if-changed=icon.rc");
+    println!("cargo:rerun-if-changed=../assets/geekmagic.ico");
+    #[cfg(windows)]
+    embed_resource::compile("icon.rc", embed_resource::NONE).manifest_optional().expect("could not compile icon.rc");
 }

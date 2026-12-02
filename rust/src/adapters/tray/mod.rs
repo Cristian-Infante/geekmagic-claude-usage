@@ -2,6 +2,7 @@
 
 pub mod headless;
 pub mod icons;
+pub mod logo;
 pub mod menu;
 
 #[cfg(windows)]

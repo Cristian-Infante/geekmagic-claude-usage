@@ -20,7 +20,8 @@ log = logging.getLogger("tray")
 
 class SignInCoordinator:
     def __init__(self, providers: ProviderRegistry, usage: UsageService, screen: Screen,
-                 notify: Callable[[str, str], None], wake: threading.Event, terminal: TerminalLauncher) -> None:
+                 notify: Callable[[str, str], None], wake: threading.Event, terminal: TerminalLauncher,
+                 auto_signin: Callable[[], bool] = lambda: True) -> None:
         self.providers = providers
         self.terminal = terminal
         self.usage = usage
@@ -30,6 +31,9 @@ class SignInCoordinator:
         self.login_at: dict[str, float] = {}  # provider -> when its sign-in window was last opened (monotonic)
         self.notes: dict[str, str] = {}  # provider -> what its screen says about that window
         self.missing: set[str] = set()  # providers whose CLI isn't installed, so there's nothing to sign in to
+        self.auto_signin = auto_signin  # is the "a closed session opens its sign-in by itself" switch on
+        self.signed_out_reads: dict[str, int] = {}  # provider -> reads in a row that said "signed out"
+        self.prompted: set[str] = set()  # providers whose closed session was already announced (until a read works again)
 
     def pending(self, provider: str) -> bool:
         """Its sign-in window was opened a moment ago and the usage can't be read yet."""
@@ -42,14 +46,34 @@ class SignInCoordinator:
         """A read worked: whatever was said about signing in is over."""
         self.notes.pop(provider, None)
         self.screen.error_shown.pop(provider, None)
+        self.signed_out_reads.pop(provider, None)
+        self.prompted.discard(provider)  # (a session closed again later is news again)
 
     def on_failure(self, provider: str, error: Exception) -> None:
-        """A read failed: while a sign-in window is open the provider's screen keeps saying so."""
+        """A read failed: while a sign-in window is open the provider's screen keeps saying so. And a session that turns out
+        to be closed is announced, once, when the reads have said so twice in a row (one odd answer is not a logout)."""
         note = self.note(provider)
         if note:
             self.usage.errors[provider] = note
+        if not self.usage.signed_out(provider):
+            self.signed_out_reads.pop(provider, None)
+            return
+        reads = self.signed_out_reads[provider] = self.signed_out_reads.get(provider, 0) + 1
+        if reads >= config.SIGNIN_CONFIRM_READS and provider not in self.prompted:
+            self.prompted.add(provider)
+            self.session_closed(provider)
 
-    def ask(self, provider: str, force: bool = False) -> None:
+    def session_closed(self, provider: str) -> None:
+        """Its session was closed: say so and ask to sign in again, by opening its sign-in (unless that is switched off, then
+        only say so: the menu's Options > Sign in does it)."""
+        title = self.providers.titles[provider]
+        log.warning("%s's session is closed", provider)
+        outcome = self.ask(provider, cause="Se cerró la sesión") if self.auto_signin() else None
+        if outcome not in ("started", "missing"):  # (those two have told you already; anything else, nobody has)
+            self.notify(title, "Se cerró la sesión: inicia sesión de nuevo (Opciones > Iniciar sesión)")
+            self.wake.set()  # (its screen says it, too)
+
+    def ask(self, provider: str, force: bool = False, cause: str | None = None) -> str | None:
         """Open the provider's sign-in in a terminal window when it's signed out (the menu's Options > Sign in does it
         even if we can't tell). Not again for a few minutes after, so cycling past it with the click doesn't pile up
         windows. The provider's screen says what to do, and fills in by itself once you've signed in."""
@@ -62,7 +86,7 @@ class SignInCoordinator:
         if outcome == "started":
             self.missing.discard(provider)
             note = f"A window opened: finish signing in to {title} there. This screen fills in by itself."
-            self.notify(title, "Inicia sesión en la ventana que se abrió")
+            self.notify(title, f"{cause}: inicia sesión en la ventana que se abrió" if cause else "Inicia sesión en la ventana que se abrió")
         elif outcome == "missing":
             self.missing.add(provider)
             note = f"{title}'s CLI isn't installed. {self.providers[provider].install_hint}"
@@ -74,13 +98,14 @@ class SignInCoordinator:
         self.usage.errors[provider] = note
         self.screen.error_shown.pop(provider, None)
         self.wake.set()
+        return outcome  # "started", "missing" or "failed" (None above: it was not asked)
 
     def error_usage(self, provider: str) -> ErrorScreen | None:
         """What to put on a provider's screen when it has never been read: the reason it failed. None when there's
         nothing to say, or the screen already says it (it would only be uploaded again every cycle for nothing)."""
         message = self.usage.errors.get(provider)
-        if not message or provider in self.usage.last_good:
-            return None  # (one that has been read before is dimmed as stale instead)
+        if not message or (provider in self.usage.last_good and not self.usage.signed_out(provider)):
+            return None  # (one that has been read before is dimmed as stale instead, unless it is its session that closed)
         if (self.screen.error_shown.get(provider) == message and provider in self.screen.slots
                 and provider not in self.screen.outdated):
             return None

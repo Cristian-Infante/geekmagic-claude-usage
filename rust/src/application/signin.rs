@@ -18,6 +18,8 @@ struct Inner {
     login_at: HashMap<String, f64>, // provider -> when its sign-in window was last opened (monotonic)
     notes: HashMap<String, String>, // provider -> what its screen says about that window
     missing: HashSet<String>,       // providers whose CLI isn't installed, so there's nothing to sign in to
+    signed_out_reads: HashMap<String, u32>, // provider -> reads in a row that said "signed out"
+    prompted: HashSet<String>,      // providers whose closed session was already announced (until a read works again)
 }
 
 pub struct SignInCoordinator {
@@ -27,12 +29,13 @@ pub struct SignInCoordinator {
     screen: Arc<Screen>,
     notify: Notify,
     wake: Arc<Event>,
+    auto_signin: Arc<dyn Fn() -> bool + Send + Sync>, // is the "a closed session opens its sign-in by itself" switch on
     inner: Mutex<Inner>,
 }
 
 impl SignInCoordinator {
-    pub fn new(providers: Arc<ProviderRegistry>, usage: Arc<UsageService>, screen: Arc<Screen>, notify: Notify, wake: Arc<Event>, terminal: Arc<dyn TerminalLauncher>) -> Self {
-        Self { providers, terminal, usage, screen, notify, wake, inner: Mutex::new(Inner::default()) }
+    pub fn new(providers: Arc<ProviderRegistry>, usage: Arc<UsageService>, screen: Arc<Screen>, notify: Notify, wake: Arc<Event>, terminal: Arc<dyn TerminalLauncher>, auto_signin: Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
+        Self { providers, terminal, usage, screen, notify, wake, auto_signin, inner: Mutex::new(Inner::default()) }
     }
 
     /// Its sign-in window was opened a moment ago and the usage can't be read yet.
@@ -47,14 +50,45 @@ impl SignInCoordinator {
 
     /// A read worked: whatever was said about signing in is over.
     pub fn on_read(&self, provider: &str) {
-        self.inner.lk().notes.remove(provider);
+        {
+            let mut i = self.inner.lk();
+            i.notes.remove(provider);
+            i.signed_out_reads.remove(provider);
+            i.prompted.remove(provider); // (a session closed again later is news again)
+        }
         self.screen.clear_error_shown(provider);
     }
 
-    /// A read failed: while a sign-in window is open the provider's screen keeps saying so.
+    /// A read failed: while a sign-in window is open the provider's screen keeps saying so. And a session that turns out to
+    /// be closed is announced, once, when the reads have said so twice in a row (one odd answer is not a logout).
     pub fn on_failure(&self, provider: &str, _error: &str) {
         if let Some(note) = self.note(provider) {
             self.usage.set_error(provider, &note);
+        }
+        if !self.usage.signed_out(provider) {
+            self.inner.lk().signed_out_reads.remove(provider);
+            return;
+        }
+        let announce = {
+            let mut i = self.inner.lk();
+            let reads = i.signed_out_reads.entry(provider.to_string()).or_insert(0);
+            *reads += 1;
+            *reads >= config::SIGNIN_CONFIRM_READS && i.prompted.insert(provider.to_string())
+        };
+        if announce {
+            self.session_closed(provider);
+        }
+    }
+
+    /// Its session was closed: say so and ask to sign in again, by opening its sign-in (unless that is switched off, then
+    /// only say so: the menu's Options > Sign in does it).
+    pub fn session_closed(&self, provider: &str) {
+        log::warn!("{provider}'s session is closed");
+        let outcome = if (self.auto_signin)() { self.ask_because(provider, false, Some("Se cerró la sesión")) } else { None };
+        if !matches!(outcome.as_deref(), Some("started" | "missing")) {
+            // (those two have told you already; anything else, nobody has)
+            (self.notify)(&self.providers.title_of(provider), "Se cerró la sesión: inicia sesión de nuevo (Opciones > Iniciar sesión)");
+            self.wake.set(); // (its screen says it, too)
         }
     }
 
@@ -62,10 +96,15 @@ impl SignInCoordinator {
     /// we can't tell). Not again for a few minutes after, so cycling past it with the click doesn't pile up windows. The
     /// provider's screen says what to do, and fills in by itself once you've signed in.
     pub fn ask(&self, provider: &str, force: bool) {
+        self.ask_because(provider, force, None);
+    }
+
+    /// `ask`, saying why in the notification ("Se cerró la sesión: inicia sesión en la ventana que se abrió").
+    pub fn ask_because(&self, provider: &str, force: bool, cause: Option<&str>) -> Option<String> {
         if !force && (!self.usage.signed_out(provider) || self.pending(provider)) {
-            return;
+            return None;
         }
-        let Some(p) = self.providers.get(provider) else { return };
+        let Some(p) = self.providers.get(provider) else { return None };
         let title = p.title().to_string();
         let outcome = match p.find_cli() {
             Some(cli) => {
@@ -79,7 +118,10 @@ impl SignInCoordinator {
         let note = match outcome.as_str() {
             "started" => {
                 self.inner.lk().missing.remove(provider);
-                (self.notify)(&title, "Inicia sesión en la ventana que se abrió");
+                match cause {
+                    Some(cause) => (self.notify)(&title, &format!("{cause}: inicia sesión en la ventana que se abrió")),
+                    None => (self.notify)(&title, "Inicia sesión en la ventana que se abrió"),
+                }
                 format!("A window opened: finish signing in to {title} there. This screen fills in by itself.")
             }
             "missing" => {
@@ -94,14 +136,15 @@ impl SignInCoordinator {
         self.usage.set_error(provider, &note);
         self.screen.clear_error_shown(provider);
         self.wake.set();
+        Some(outcome) // "started", "missing" or "failed" (None above: it was not asked)
     }
 
     /// What to put on a provider's screen when it has never been read: the reason it failed. None when there's nothing to
     /// say, or the screen already says it (it would only be uploaded again every cycle for nothing).
     pub fn error_usage(&self, provider: &str) -> Option<ErrorScreen> {
         let message = self.usage.error_of(provider).filter(|m| !m.is_empty())?;
-        if self.usage.has_good(provider) {
-            return None; // (one that has been read before is dimmed as stale instead)
+        if self.usage.has_good(provider) && !self.usage.signed_out(provider) {
+            return None; // (one that has been read before is dimmed as stale instead, unless it is its session that closed)
         }
         if self.screen.error_shown(provider).as_deref() == Some(message.as_str()) && self.screen.has_slot(provider) && !self.screen.is_outdated(provider) {
             return None;
@@ -141,7 +184,7 @@ mod tests {
         let alerts = Arc::new(AlertTracker::new(reg.clone(), Arc::new(|_, _| {}), Arc::new(|| {})));
         let usage = Arc::new(UsageService::new(reg.clone(), Arc::new(UsageHistory::default()), alerts));
         let launcher = Arc::new(Launcher { outcome: Mutex::new(outcome.into()), launched: Mutex::new(Vec::new()) });
-        let s = Arc::new(SignInCoordinator::new(reg, usage.clone(), r.screen.clone(), r.said.notify(), r.wake.clone(), launcher.clone()));
+        let s = Arc::new(SignInCoordinator::new(reg, usage.clone(), r.screen.clone(), r.said.notify(), r.wake.clone(), launcher.clone(), Arc::new(|| true)));
         (s, usage, launcher, r)
     }
 

@@ -19,6 +19,7 @@ from pathlib import Path
 
 from PIL import Image, ImageSequence
 
+from geekmagic.adapters.tray.logo import logo_images
 from geekmagic.core.themes import BG
 
 log = logging.getLogger("tray")
@@ -40,10 +41,13 @@ class SimulatorWindow:
     window does, `title()` what its title bar says."""
 
     def __init__(self, latest: Callable[[], tuple[str, int, bytes] | None], on_click: Callable[[], None],
-                 title: Callable[[], str]) -> None:
+                 title: Callable[[], str], logo: Path | None = None,
+                 levels: Callable[[], list[tuple[str, float | None, float | None]]] | None = None) -> None:
         self.latest = latest
         self.on_click = on_click
         self.title = title
+        self.logo = logo  # the app's logo (an .ico, with a .png of the same name beside it): the window's icon, not Tk's feather
+        self.levels = levels  # [(provider's title, session %, week %)]: when given, the icon's bars follow the real usage
         self._requests: queue.Queue[str] = queue.Queue()
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
@@ -88,6 +92,36 @@ class SimulatorWindow:
         path.write_bytes(found[2])
         subprocess.Popen(["open", str(path)])
 
+    def _apply_logo(self, tk, root):
+        """Give the window the app's logo, for its title bar and its taskbar button. Returns what must be kept alive."""
+        if self.logo is None:
+            return None
+        try:
+            if sys.platform == "win32":
+                root.iconbitmap(default=str(self.logo))  # the .ico has every size, so each place gets a sharp one
+                return None
+            picture = tk.PhotoImage(file=str(self.logo.with_suffix(".png")))
+            root.iconphoto(True, picture)
+            return picture
+        except Exception:  # a missing or unreadable logo is only a missing logo
+            log.warning("could not set the simulated screen's icon", exc_info=True)
+            return None
+
+    def _update_icon(self, make_photo, root, state: dict) -> None:
+        """The window's icon (title bar, taskbar button) with its bars at the real usage: redrawn only when they change."""
+        if self.levels is None:
+            return
+        try:
+            images = logo_images(self.levels())
+            signature = images[0].tobytes()
+            if signature == state.get("icon"):
+                return
+            state["icon"] = signature  # (also when it fails below: no retry, no log, every beat)
+            state["icons"] = [make_photo(image) for image in images]  # (kept: Tk drops a picture that was garbage collected)
+            root.iconphoto(False, *state["icons"])
+        except Exception:
+            log.warning("could not update the simulated screen's icon", exc_info=True)
+
     def _run(self) -> None:
         try:
             self._serve()
@@ -109,11 +143,12 @@ class SimulatorWindow:
         root.title(self.title())
         root.configure(bg=BG)
         root.resizable(False, False)
+        logo = self._apply_logo(tk, root)  # (kept: Tk drops a picture that was garbage collected)
         canvas = tk.Canvas(root, width=side, height=side, bg=BG, highlightthickness=0, cursor="hand2")
         canvas.pack()
         waiting = canvas.create_text(side // 2, side // 2, text="Esperando datos...", fill="#C7C2BC", font=("Segoe UI", 14))
         picture = canvas.create_image(0, 0, anchor="nw")
-        state = {"shown": None, "frames": [], "index": 0, "photo": None}
+        state = {"shown": None, "frames": [], "index": 0, "photo": None, "icon": None, "icons": []}
 
         def clicked(_event=None) -> None:
             threading.Thread(target=self.on_click, daemon=True).start()
@@ -145,7 +180,12 @@ class SimulatorWindow:
                     root.attributes("-topmost", True)  # (to the front once; it is not kept there)
                     root.after(200, lambda: root.attributes("-topmost", False))
             found = self.latest()
-            if found is not None and (found[0], found[1]) != state["shown"]:
+            if found is None:
+                if state["shown"] is not None:  # nothing for this view (yet): say so, don't keep showing another one's picture
+                    state.update(frames=[], index=0, shown=None, photo=None)
+                    canvas.itemconfigure(picture, image="")
+                    canvas.itemconfigure(waiting, state="normal")
+            elif (found[0], found[1]) != state["shown"]:
                 try:
                     state.update(frames=decode_frames(found[2]), index=0, shown=(found[0], found[1]))
                     canvas.itemconfigure(waiting, state="hidden")
@@ -157,6 +197,7 @@ class SimulatorWindow:
                 state["index"] = (state["index"] + 1) % len(state["frames"])
                 draw(state["index"])
             root.title(self.title())
+            self._update_icon(ImageTk.PhotoImage, root, state)
             root.after(FRAME_MS if len(state["frames"]) > 1 else POLL_MS, tick)
 
         tick()

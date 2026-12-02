@@ -57,7 +57,10 @@ While the GeekMagic can't be reached the app keeps reading the usage and still d
 (only again when its data changed, so the 10 s retries don't redraw the same thing). **Left-clicking the icon then opens a
 window that plays it**: the same 240 x 240 GIF at the real screen's size. Click the icon again to close it; a click *inside* the
 window goes on to the next provider. **Pantalla simulada** in the menu opens it even when the real screen is there. With the
-screen reachable a click on the icon switches provider, as before. (Windows only; `--no-tray` has no window.)
+screen reachable a click on the icon switches provider, as before. (Windows only; `--no-tray` has no window.) The `.exe` itself carries the app's logo (`../assets/geekmagic.ico`, embedded by `build.rs` from `icon.rc`) and the Task
+Manager lists it as "GeekMagic usage". The window's title bar and taskbar button carry the logo too, with **live bars**: session
+and week of the provider on screen, yellow from 70 % and red from 90 %; in a view of both, four bars (Claude's two, Codex's
+two) and no mascots. Same drawing as the Python app's (`adapters/tray/logo.rs`).
 
 ### Webhook
 
@@ -74,6 +77,15 @@ GET  http://127.0.0.1:8765/health
 It listens on loopback only, refuses any request whose `Host` isn't the loopback address (so a web page can't reach it through
 DNS rebinding) and, with `--webhook-token` / `GEEKMAGIC_WEBHOOK_TOKEN`, any request without that token in `X-GeekMagic-Token`.
 `--no-webhook` turns it off; `--webhook-port` moves it.
+
+### A session that closes
+
+When two reads in a row say Claude or Codex is **signed out**, the app notifies "Se cerró la sesión" once and opens that
+provider's sign-in (`claude auth login` / `codex login`) to ask you to sign in again; **Opciones > Pedir iniciar sesión si se
+cierra** turns the window off (it then only notifies). Claude Code, signed out, answers either `Not logged in` or only its
+local cost summary: the second counts as signed out only for a provider that gave limits before (the history remembers it
+across restarts). While the screen is away the reading waiting to be delivered is reused until an event asks for a fresh one
+(a click, a webhook) or the fallback refresh comes, so the usage is still read, on events, not on a timer.
 
 ### Claude Code hooks
 
@@ -135,4 +147,5 @@ src/adapters/     providers, device, render, store, system, tray, webhook
 src/bootstrap.rs  composition root, files, logging
 src/cli.rs        command line (tray, push, notify, --print-hooks, --install-startup)
 assets/           Aileron Regular (Pillow's default font, CC0)
+icon.rc           the program's icon and its name in the Task Manager (the logo is ../assets/geekmagic.ico)
 ```

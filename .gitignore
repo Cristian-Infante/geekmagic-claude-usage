@@ -18,3 +18,7 @@ tray.lock
 
 # redeploy stamp
 .claude/.deployed-hash
+
+# the logo (see scripts/make_icons.py)
+!assets/*.png
+!assets/*.ico

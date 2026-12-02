@@ -12,11 +12,12 @@ pub struct Notifications {
     notifier: Arc<dyn Notifier>,
     enabled: AtomicBool,      // every notification
     agent_events: AtomicBool, // the ones about an agent finishing or waiting for you
+    auto_signin: AtomicBool,  // a closed session opens that provider's sign-in by itself (else it only says so)
 }
 
 impl Notifications {
     pub fn new(notifier: Arc<dyn Notifier>) -> Self {
-        Self { notifier, enabled: AtomicBool::new(true), agent_events: AtomicBool::new(true) }
+        Self { notifier, enabled: AtomicBool::new(true), agent_events: AtomicBool::new(true), auto_signin: AtomicBool::new(true) }
     }
 
     pub fn send(&self, title: &str, message: &str) {
@@ -38,6 +39,14 @@ impl Notifications {
         self.agent_events.load(Ordering::SeqCst)
     }
 
+    pub fn auto_signin(&self) -> bool {
+        self.auto_signin.load(Ordering::SeqCst)
+    }
+
+    pub fn set_auto_signin(&self, on: bool) {
+        self.auto_signin.store(on, Ordering::SeqCst);
+    }
+
     pub fn set_enabled(&self, on: bool) {
         self.enabled.store(on, Ordering::SeqCst);
     }
@@ -55,12 +64,14 @@ impl Part for Notifications {
     fn restore(&self, saved: &Value) {
         self.set_enabled(saved.get("notify").and_then(Value::as_bool).unwrap_or(true));
         self.set_agent_events(saved.get("notify_done").and_then(Value::as_bool).unwrap_or(true));
+        self.set_auto_signin(saved.get("auto_signin").and_then(Value::as_bool).unwrap_or(true));
     }
 
     fn snapshot(&self) -> Map<String, Value> {
         let mut m = Map::new();
         m.insert("notify".into(), json!(self.enabled()));
         m.insert("notify_done".into(), json!(self.agent_events()));
+        m.insert("auto_signin".into(), json!(self.auto_signin()));
         m
     }
 }
@@ -106,7 +117,7 @@ pub mod tests {
         let n = Notifications::new(Arc::new(Recorder::default()));
         n.restore(&json!({"notify": false, "notify_done": false}));
         assert_eq!((n.enabled(), n.agent_events()), (false, false));
-        assert_eq!(Value::Object(n.snapshot()), json!({"notify": false, "notify_done": false}));
+        assert_eq!(Value::Object(n.snapshot()), json!({"notify": false, "notify_done": false, "auto_signin": true}));
         n.restore(&json!({}));
         assert_eq!((n.enabled(), n.agent_events()), (true, true));
     }

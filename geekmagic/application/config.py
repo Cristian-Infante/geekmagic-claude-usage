@@ -13,6 +13,7 @@ DISCOVER_RETRY = 30  # while there's no address at all, how often to scan
 LOCK_POLL = 3  # between checks of whether the computer got locked / unlocked
 PAUSE_POLL = 5  # while paused, how often the worker looks again
 LOGIN_COOLDOWN = 300  # a sign-in window isn't opened again for the same provider within this many seconds
+SIGNIN_CONFIRM_READS = 2  # failed reads in a row that must say "signed out" before it is announced and its sign-in opened
 LOGIN_POLL = 10  # while one is being signed in, how often its usage is tried again (so the screen fills in at once)
 LOCAL_STATS_EVERY = 600  # the providers' local activity counts are refreshed at most this often
 LOCAL_STATS_RETRY = 60  # ...or this often while one of them is still missing (it failed)

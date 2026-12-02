@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Arc;
 
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{HMODULE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect, InvalidateRect, SetBkMode, SetStretchBltMode, SetTextColor,
     StretchDIBits, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, COLORONCOLOR, DIB_RGB_COLORS, DT_CENTER, DT_SINGLELINE, DT_VCENTER, PAINTSTRUCT,
@@ -15,13 +15,17 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW, LoadCursorW, PostMessageW,
-    PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer, SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, CS_HREDRAW,
-    CS_VREDRAW, HWND_NOTOPMOST, HWND_TOPMOST, IDC_HAND, MSG, SWP_NOMOVE, SWP_NOSIZE, SW_RESTORE, SW_SHOWNORMAL, WM_APP, WM_CLOSE, WM_DESTROY,
-    WM_ERASEBKGND, WM_LBUTTONUP, WM_PAINT, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
+    AdjustWindowRectEx, CreateIcon, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW, GetSystemMetrics,
+    LoadCursorW, LoadImageW, PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW, SetForegroundWindow, SetTimer, SetWindowPos,
+    SetWindowTextW, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, HICON, HWND_NOTOPMOST, HWND_TOPMOST, ICON_BIG, ICON_SMALL, IDC_HAND,
+    IMAGE_ICON, LR_DEFAULTCOLOR, MSG, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SWP_NOMOVE, SWP_NOSIZE, SW_RESTORE, SW_SHOWNORMAL,
+    WM_APP, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_LBUTTONUP, WM_PAINT, WM_SETICON, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_MINIMIZEBOX,
+    WS_OVERLAPPED, WS_SYSMENU,
 };
 
 use crate::adapters::render::gif::{all_frames_rgb, FRAME_DELAY_CS};
+use super::icons::Rgba;
+use super::logo::{draw_logo, Reading};
 use crate::application::local_screen::Latest;
 use crate::core::themes::BG;
 use crate::util::in_background;
@@ -34,11 +38,14 @@ const CLOSE: usize = 2;
 const CLICK: usize = 3; // what a click in the window does, asked for from outside (the tests do)
 
 type LatestFn = Arc<dyn Fn() -> Option<Latest> + Send + Sync>;
+/// What the icon's bars show: [(provider, session %, week %)], see `logo`.
+type LevelsFn = Arc<dyn Fn() -> Vec<Reading> + Send + Sync>;
 
 struct Shared {
     latest: LatestFn,
     on_click: Arc<dyn Fn() + Send + Sync>,
     title: Arc<dyn Fn() -> String + Send + Sync>,
+    levels: LevelsFn,
     hwnd: AtomicIsize, // 0 while there is no window
     open: AtomicBool,  // a window is open or being made
 }
@@ -54,6 +61,8 @@ struct State {
     frames: Vec<Vec<u8>>, // BGRA, SIDE x SIDE, top-down
     index: usize,
     title: String,
+    icon: Vec<u8>,   // the logo last put on the window (its pixels), to redraw it only when the bars change
+    icons: Vec<isize>, // the icons made for it, to free at the end
 }
 
 thread_local! {
@@ -65,8 +74,10 @@ fn wide(text: &str) -> Vec<u16> {
 }
 
 impl SimulatorWindow {
-    pub fn new(latest: LatestFn, on_click: Arc<dyn Fn() + Send + Sync>, title: Arc<dyn Fn() -> String + Send + Sync>) -> Arc<Self> {
-        Arc::new(Self { shared: Arc::new(Shared { latest, on_click, title, hwnd: AtomicIsize::new(0), open: AtomicBool::new(false) }) })
+    pub fn new(latest: LatestFn, on_click: Arc<dyn Fn() + Send + Sync>, title: Arc<dyn Fn() -> String + Send + Sync>, levels: LevelsFn) -> Arc<Self> {
+        Arc::new(Self {
+            shared: Arc::new(Shared { latest, on_click, title, levels, hwnd: AtomicIsize::new(0), open: AtomicBool::new(false) }),
+        })
     }
 
     pub fn is_open(&self) -> bool {
@@ -173,7 +184,8 @@ fn run_window(shared: &Arc<Shared>) {
             log::warn!("could not open the simulated screen");
             return;
         }
-        STATE.with(|s| *s.borrow_mut() = Some(State { shared: shared.clone(), shown: None, frames: Vec::new(), index: 0, title: String::new() }));
+        set_logo(hwnd, instance);
+        STATE.with(|s| *s.borrow_mut() = Some(State { shared: shared.clone(), shown: None, frames: Vec::new(), index: 0, title: String::new(), icon: Vec::new(), icons: Vec::new() }));
         shared.hwnd.store(hwnd as isize, Ordering::SeqCst);
         SetTimer(hwnd, TIMER_ID, u32::from(FRAME_DELAY_CS) * 10, None);
         tick(hwnd);
@@ -184,8 +196,60 @@ fn run_window(shared: &Arc<Shared>) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        STATE.with(|s| *s.borrow_mut() = None);
+        STATE.with(|s| {
+            if let Some(state) = s.borrow_mut().take() {
+                for icon in state.icons {
+                    DestroyIcon(icon as HICON); // the ones made for the window, now that it is gone
+                }
+            }
+        });
     }
+}
+
+/// The app's logo as the window's icon: a small one for the title bar, a big one for the taskbar and Alt-Tab. It comes from the
+/// program's own resources (icon.rc), which hold every size; without them (a test binary) the window keeps the default.
+unsafe fn set_logo(hwnd: HWND, instance: HMODULE) {
+    const LOGO: usize = 1; // the id the resource is given in icon.rc
+    for (kind, width, height) in [(ICON_SMALL, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON)), (ICON_BIG, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON))] {
+        let icon = LoadImageW(instance, LOGO as *const u16, IMAGE_ICON, width, height, LR_DEFAULTCOLOR);
+        if !icon.is_null() {
+            SendMessageW(hwnd, WM_SETICON, kind as usize, icon as isize);
+        }
+    }
+}
+
+/// An icon of this picture (BGRA, top-down), alpha and all.
+unsafe fn make_icon(instance: HMODULE, image: &Rgba) -> HICON {
+    let (w, h) = (image.w, image.h);
+    let mut color = Vec::with_capacity(w * h * 4);
+    for p in image.px.chunks_exact(4) {
+        color.extend_from_slice(&[p[2], p[1], p[0], p[3]]);
+    }
+    let mask = vec![0u8; w.div_ceil(16) * 2 * h]; // (the 1-bit mask: all zero, the alpha does the shaping)
+    CreateIcon(instance, w as i32, h as i32, 1, 32, mask.as_ptr(), color.as_ptr())
+}
+
+/// The logo with the bars at the real usage, as the window's icons (title bar, taskbar button, Alt-Tab), replacing the ones
+/// there. A 16 x 16 drawing, scaled by the nearest pixel to whatever size the system asks for.
+unsafe fn apply_logo(hwnd: HWND, logo: &Rgba) {
+    let instance = GetModuleHandleW(std::ptr::null());
+    let mut made = Vec::new();
+    for (kind, size) in [(ICON_SMALL, GetSystemMetrics(SM_CXSMICON)), (ICON_BIG, GetSystemMetrics(SM_CXICON))] {
+        let icon = make_icon(instance, &logo.resized(size.max(16) as usize, size.max(16) as usize));
+        if icon.is_null() {
+            continue;
+        }
+        let previous = SendMessageW(hwnd, WM_SETICON, kind as usize, icon as isize);
+        if previous != 0 {
+            DestroyIcon(previous as HICON); // (the static one from the resources, or the last one made here)
+        }
+        made.push(icon as isize);
+    }
+    STATE.with(|s| {
+        if let Some(state) = s.borrow_mut().as_mut() {
+            state.icons = made;
+        }
+    });
 }
 
 /// To the front once (it is not kept there).
@@ -211,21 +275,44 @@ unsafe fn tick(hwnd: HWND) {
                         state.frames = frames.iter().map(|rgb| to_bgra(rgb)).collect();
                         state.index = 0;
                     }
-                    Ok(_) => log::warn!("the picture of {view} is not {SIDE} x {SIDE}"),
-                    Err(e) => log::warn!("could not show the picture of {view}: {e}"),
+                    Ok(_) => {
+                        log::warn!("the picture of {view} is not {SIDE} x {SIDE}");
+                        state.frames.clear();
+                    }
+                    Err(e) => {
+                        log::warn!("could not show the picture of {view}: {e}");
+                        state.frames.clear();
+                    }
                 }
+            }
+            // nothing for this view (yet): say so, don't keep showing another one's picture
+            None if state.shown.is_some() => {
+                state.shown = None;
+                state.frames.clear();
+                state.index = 0;
             }
             _ if state.frames.len() > 1 => state.index = (state.index + 1) % state.frames.len(),
             _ => {}
         }
         let title = (state.shared.title)();
-        (title != state.title).then(|| {
+        let new_title = (title != state.title).then(|| {
             state.title = title.clone();
             title
-        })
+        });
+        let logo = draw_logo(&(state.shared.levels)());
+        let new_logo = (logo.px != state.icon).then(|| {
+            state.icon = logo.px.clone();
+            logo
+        });
+        Some((new_title, new_logo))
     });
-    if let Some(title) = fresh {
-        SetWindowTextW(hwnd, wide(&title).as_ptr());
+    if let Some((title, logo)) = fresh {
+        if let Some(title) = title {
+            SetWindowTextW(hwnd, wide(&title).as_ptr());
+        }
+        if let Some(logo) = logo {
+            apply_logo(hwnd, &logo);
+        }
     }
     InvalidateRect(hwnd, std::ptr::null(), 0);
 }
@@ -371,6 +458,7 @@ mod tests {
                 *t.lk() += 1;
                 "GeekMagic (simulada)".into()
             }),
+            Arc::new(|| vec![("Claude".to_string(), Some(62.0), Some(35.0))]),
         );
         assert!(!window.is_open());
         window.toggle();

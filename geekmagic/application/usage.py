@@ -7,7 +7,7 @@ import time
 from collections.abc import Callable
 
 from geekmagic.application import config
-from geekmagic.core.errors import SignInNeeded, UsageError
+from geekmagic.core.errors import NoPlanLimits, SignInNeeded, UsageError
 from geekmagic.core import alerts, pace
 from geekmagic.core.model import Usage
 from geekmagic.core.registry import ProviderRegistry
@@ -34,6 +34,10 @@ class UsageHistory:
             if not points or points[-1][1] != pct or now - points[-1][0] >= config.HISTORY_EVERY[window]:
                 points.append([now, pct, reset.timestamp()])
             del points[:-config.HISTORY_MAX]
+
+    def has_readings(self, provider: str) -> bool:
+        """Was this provider ever read? (Remembered across restarts, with the rest of the history.)"""
+        return any(points for key, points in self.points.items() if key.startswith(f"{provider}/"))
 
     def rates(self, provider: str, usage: Usage) -> dict[str, float | None]:
         rates = {}
@@ -126,9 +130,14 @@ class UsageService:
                 log.warning("fetch failed (%s): %s", provider, e)
             else:
                 log.exception("fetch failed (%s)", provider)
+            message = str(e)
             if isinstance(e, SignInNeeded):
                 self.needs_login.add(provider)
-            self.errors[provider] = str(e)
+            elif isinstance(e, NoPlanLimits) and self.history.has_readings(provider):
+                # it gave limits before and now only a cost summary: its session is closed
+                self.needs_login.add(provider)
+                message = f"{self.providers.titles[provider]} isn't signed in: it no longer shows your plan's limits."
+            self.errors[provider] = message
             self._back_off(provider, e)
             self.on_failure(provider, e)
             return None

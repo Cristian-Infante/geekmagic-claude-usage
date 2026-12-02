@@ -196,7 +196,10 @@ impl TrayController {
             stop.clone(),
             save.clone(),
         ));
-        let signin = Arc::new(SignInCoordinator::new(providers.clone(), usage.clone(), screen.clone(), notify.clone(), wake.clone(), terminal));
+        let signin = Arc::new(SignInCoordinator::new(providers.clone(), usage.clone(), screen.clone(), notify.clone(), wake.clone(), terminal, {
+            let n = notifications.clone();
+            Arc::new(move || n.auto_signin())
+        }));
         usage.set_on_read({
             let signin = signin.clone();
             move |provider| signin.on_read(provider)
@@ -303,6 +306,8 @@ impl TrayController {
         self.screen.note_click(); // abort any upload in flight: the device serves one request at a time
         let (screen, shown) = (self.screen.clone(), key.to_string());
         in_background(move || screen.show_uploaded(&shown));
+        let scheduler = self.scheduler.clone();
+        in_background(move || scheduler.preview_offline()); // no screen: the simulated one switches at once too
         if mono() - self.screen.last_upload(key) > config::STALE_AFTER {
             self.wake.set(); // refresh the image we just switched to, once clicking settles
         }
@@ -331,6 +336,19 @@ impl TrayController {
     /// Menu: the simulated screen's window, whether or not the real one is there.
     pub fn open_simulator(&self) {
         self.ui.show_simulator();
+    }
+
+    /// What the logo's bars show, as (provider, session %, week %) as last read (None: nothing read yet): the provider on
+    /// screen, or in a view of both, both of them (four bars).
+    pub fn logo_levels(&self) -> Vec<(String, Option<f64>, Option<f64>)> {
+        let shown = if self.view.mode().is_some() { self.providers.keys() } else { vec![self.view.provider()] };
+        shown
+            .into_iter()
+            .map(|key| {
+                let usage = self.usage.last_good(&key).map(|(usage, _)| usage);
+                (self.providers.title_of(&key), usage.as_ref().and_then(|u| u.current.pct), usage.as_ref().and_then(|u| u.weekly.pct))
+            })
+            .collect()
     }
 
     /// Left-click: on to the next provider. From a view of both it goes back to the provider you were on.
@@ -364,6 +382,13 @@ impl TrayController {
     pub fn toggle_notifications(&self) {
         self.notifications.set_enabled(!self.notifications.enabled());
         log::info!("notifications {}", if self.notifications.enabled() { "on" } else { "off" });
+        self.persistence.save();
+        self.ui.refresh_menu();
+    }
+
+    pub fn toggle_auto_signin(&self) {
+        self.notifications.set_auto_signin(!self.notifications.auto_signin());
+        log::info!("sign-in prompts when a session closes {}", if self.notifications.auto_signin() { "on" } else { "off" });
         self.persistence.save();
         self.ui.refresh_menu();
     }
@@ -438,6 +463,7 @@ pub mod tests {
     use crate::application::persistence::tests::MemoryStore;
     use crate::application::testing::*;
     use crate::application::usage::tests::{registry, Scripted};
+    use crate::core::errors::UsageError;
     use crate::application::notifications::tests::Recorder;
     use crate::util::LockExt;
     use serde_json::{json, Value};
@@ -490,10 +516,17 @@ pub mod tests {
         }
     }
 
-    struct NoTerminal;
-    impl TerminalLauncher for NoTerminal {
-        fn launch(&self, _: &[String], _: &str) -> String {
-            "failed".into()
+    /// A terminal that opens nothing and remembers what it was asked to run.
+    #[derive(Default)]
+    pub struct RecordingTerminal {
+        pub launched: Mutex<Vec<Vec<String>>>,
+        /// What it says it did: "started" unless a test sets "failed".
+        pub outcome: Mutex<Option<String>>,
+    }
+    impl TerminalLauncher for RecordingTerminal {
+        fn launch(&self, argv: &[String], _: &str) -> String {
+            self.launched.lk().push(argv.to_vec());
+            self.outcome.lk().clone().unwrap_or_else(|| "started".into())
         }
     }
 
@@ -506,6 +539,7 @@ pub mod tests {
         pub claude: Arc<Scripted>,
         pub codex: Arc<Scripted>,
         pub notifier: Arc<Recorder>,
+        pub terminal: Arc<RecordingTerminal>,
     }
 
     pub fn app(settings: Settings, saved: Value) -> App {
@@ -515,6 +549,7 @@ pub mod tests {
         store.state.lk().extend(saved.as_object().cloned().unwrap_or_default());
         let (ui, display, renderer, notifier) = (Arc::new(FakeUi::default()), FakeDisplay::new("10.0.0.5"), Arc::new(FakeRenderer::default()), Arc::new(Recorder::default()));
         let d = display.clone();
+        let terminal = Arc::new(RecordingTerminal::default());
         let ports = Ports {
             providers: registry(vec![claude.clone(), codex.clone()]),
             store: store.clone(),
@@ -523,11 +558,11 @@ pub mod tests {
             renderer: renderer.clone(),
             notifier: notifier.clone(),
             lock_sensor: Arc::new(Unlocked),
-            terminal: Arc::new(NoTerminal),
+            terminal: terminal.clone(),
             ui: ui.clone(),
         };
         let app = TrayController::new(ports, Settings { ip: Some("10.0.0.5".into()), background_stats: false, ..settings });
-        App { app, store, ui, display, renderer, claude, codex, notifier }
+        App { app, store, ui, display, renderer, claude, codex, notifier, terminal }
     }
 
     fn quick() -> Settings {
@@ -587,6 +622,190 @@ pub mod tests {
     }
 
     #[test]
+    fn switching_view_with_no_screen_puts_what_is_known_on_the_simulated_one_at_once() {
+        let a = app(quick(), json!({}));
+        a.app.usage.fetch("claude");
+        a.app.usage.fetch("codex");
+        a.app.screen.mark_offline("test");
+        let scheduler = &a.app.scheduler;
+        assert!(a.app.screen.local.latest().is_none());
+        scheduler.preview_offline();
+        assert_eq!(a.app.screen.local.latest().unwrap().0, "claude");
+        let drawn = a.renderer.rendered.lk().len();
+        scheduler.preview_offline();
+        assert_eq!(a.renderer.rendered.lk().len(), drawn, "the same picture is not drawn twice");
+        a.app.view.show_provider("codex");
+        assert!(a.app.screen.local.latest().is_none(), "Codex has no picture yet: not Claude's");
+        scheduler.preview_offline();
+        assert_eq!(a.app.screen.local.latest().unwrap().0, "codex");
+        a.app.view.set_mode(Some("split"));
+        scheduler.preview_offline();
+        assert_eq!(a.app.screen.local.latest().unwrap().0, "split");
+        assert!(a.renderer.rendered.lk().iter().any(|r| r == "split:Claude+Codex"));
+        // a view nothing is known for: nothing to show, not another view's picture
+        let b = app(quick(), json!({}));
+        b.app.screen.mark_offline("test");
+        b.app.scheduler.preview_offline();
+        assert!(b.app.screen.local.latest().is_none());
+        // with the screen there it leaves everything to the normal delivery
+        let c = app(quick(), json!({}));
+        c.app.usage.fetch("claude");
+        c.app.scheduler.preview_offline();
+        assert!(c.app.screen.local.latest().is_none());
+    }
+
+    fn script(provider: &Arc<Scripted>, outcome: Result<(f64, f64), UsageError>) {
+        *provider.outcomes.lk() = vec![outcome];
+    }
+
+    fn closed() -> Result<(f64, f64), UsageError> {
+        Err(UsageError::sign_in("Claude Code isn't signed in."))
+    }
+
+    fn cost_only() -> Result<(f64, f64), UsageError> {
+        Err(UsageError::no_limits("Could not find usage lines in /usage output:\nTotal cost: $0.0000"))
+    }
+
+    fn said(a: &App) -> Vec<(String, String)> {
+        a.notifier.sent.lk().clone()
+    }
+
+    #[test]
+    fn one_odd_answer_is_not_a_logout_but_two_in_a_row_are_and_its_sign_in_opens() {
+        let a = app(quick(), json!({}));
+        a.app.usage.fetch("claude");
+        script(&a.claude, closed());
+        a.app.usage.fetch("claude");
+        assert!(a.terminal.launched.lk().is_empty() && said(&a).is_empty(), "once could be anything");
+        a.app.usage.fetch("claude");
+        let launched = a.terminal.launched.lk().clone();
+        assert_eq!(launched.len(), 1, "its sign-in is opened to ask for it again");
+        assert!(launched[0].last().is_some_and(|arg| arg == "login") && launched[0][0].contains("claude"), "{launched:?}");
+        assert!(said(&a).contains(&("Claude".to_string(), "Se cerr\u{f3} la sesi\u{f3}n: inicia sesi\u{f3}n en la ventana que se abri\u{f3}".to_string())));
+    }
+
+    #[test]
+    fn it_is_announced_once_per_closed_session_and_again_for_a_later_one() {
+        let a = app(quick(), json!({}));
+        script(&a.claude, closed());
+        for _ in 0..6 {
+            a.app.usage.fetch("claude");
+            a.app.usage.reset_backoff();
+        }
+        assert_eq!(a.terminal.launched.lk().len(), 1);
+        assert_eq!(said(&a).iter().filter(|(_, m)| m.contains("Se cerr")).count(), 1, "said once, not every cycle");
+        script(&a.claude, Ok((10.0, 5.0)));
+        a.app.usage.fetch("claude"); // it signed in again
+        script(&a.claude, closed());
+        a.app.usage.fetch("claude");
+        a.app.usage.fetch("claude");
+        assert_eq!(a.terminal.launched.lk().len(), 2, "a session closed again later is news again");
+    }
+
+    #[test]
+    fn if_no_window_can_be_opened_it_still_says_so() {
+        let a = app(quick(), json!({}));
+        *a.terminal.outcome.lk() = Some("failed".into());
+        script(&a.claude, closed());
+        a.app.usage.fetch("claude");
+        a.app.usage.fetch("claude");
+        assert_eq!(a.terminal.launched.lk().len(), 1, "it tried");
+        assert!(said(&a).iter().any(|(t, m)| t == "Claude" && m.starts_with("Se cerr") && m.contains("Opciones > Iniciar")), "{:?}", said(&a));
+    }
+
+    #[test]
+    fn it_is_the_same_for_codex() {
+        let a = app(quick(), json!({}));
+        script(&a.codex, Err(UsageError::sign_in("Codex could not read account limits.")));
+        a.app.usage.fetch("codex");
+        a.app.usage.fetch("codex");
+        let launched = a.terminal.launched.lk().clone();
+        assert!(launched.len() == 1 && launched[0][0].contains("codex"), "{launched:?}");
+        assert!(said(&a).iter().any(|(t, m)| t == "Codex" && m.starts_with("Se cerr")));
+    }
+
+    #[test]
+    fn with_the_switch_off_it_only_says_so_and_the_choice_is_remembered() {
+        let a = app(quick(), json!({}));
+        a.app.toggle_auto_signin();
+        assert!(!a.app.notifications.auto_signin());
+        assert_eq!(a.store.state.lk().get("auto_signin"), Some(&json!(false)));
+        script(&a.claude, closed());
+        a.app.usage.fetch("claude");
+        a.app.usage.fetch("claude");
+        assert!(a.terminal.launched.lk().is_empty(), "no window opened by itself");
+        assert!(said(&a).iter().any(|(t, m)| t == "Claude" && m.starts_with("Se cerr") && m.contains("Opciones > Iniciar")));
+        a.app.sign_in("claude");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(a.terminal.launched.lk().len(), 1, "the menu still does it");
+        let again = app(quick(), json!({"auto_signin": false}));
+        assert!(!again.app.notifications.auto_signin(), "still off after a restart");
+        assert!(app(quick(), json!({})).app.notifications.auto_signin(), "on by default");
+    }
+
+    #[test]
+    fn a_cost_summary_means_signed_out_only_for_a_provider_that_gave_limits_before() {
+        let a = app(quick(), json!({}));
+        script(&a.claude, cost_only());
+        a.app.usage.fetch("claude");
+        assert!(!a.app.usage.signed_out("claude"), "never read: an API key has no limits either");
+        assert!(a.app.usage.error_of("claude").unwrap().contains("Could not find usage lines"));
+
+        let b = app(quick(), json!({}));
+        b.app.usage.fetch("claude"); // it gave limits once
+        script(&b.claude, cost_only());
+        b.app.usage.fetch("claude");
+        assert!(b.app.usage.signed_out("claude"));
+        assert!(b.app.usage.error_of("claude").unwrap().contains("isn't signed in"));
+        let e = app(quick(), json!({}));
+        e.app.usage.fetch("claude");
+        script(&e.claude, Err(UsageError::new("Timed out waiting for `claude /usage`.")));
+        e.app.usage.fetch("claude");
+        assert!(!e.app.usage.signed_out("claude"), "other errors are not a logout");
+
+        // remembered across a restart, through the history
+        let c = app(quick(), json!({}));
+        c.app.usage.fetch("claude");
+        c.app.persistence.save();
+        let saved = Value::Object(c.store.state.lk().clone());
+        let d = app(quick(), saved);
+        script(&d.claude, cost_only());
+        d.app.usage.fetch("claude");
+        assert!(d.app.usage.signed_out("claude"), "the readings of the last run say it used to work");
+    }
+
+    #[test]
+    fn the_screen_says_the_session_closed_instead_of_dimming_an_old_reading() {
+        let a = app(quick(), json!({}));
+        a.app.usage.fetch("claude");
+        script(&a.claude, closed());
+        a.app.usage.fetch("claude");
+        let screen = a.app.signin.error_usage("claude").expect("a sign-in screen, though it was read before");
+        assert!(screen.signin);
+        script(&a.claude, Ok((11.0, 5.0)));
+        a.app.usage.reset_backoff();
+        a.app.usage.fetch("claude");
+        assert!(a.app.signin.error_usage("claude").is_none(), "signed in again: nothing to say");
+    }
+
+    #[test]
+    fn the_logo_shows_the_active_providers_usage_or_both_in_a_view_of_both() {
+        let a = app(quick(), json!({}));
+        assert_eq!(a.app.logo_levels(), [("Claude".to_string(), None, None)], "nothing read yet");
+        a.app.usage.fetch("claude");
+        a.app.usage.fetch("codex");
+        assert_eq!(a.app.logo_levels(), [("Claude".to_string(), Some(30.0), Some(10.0))]);
+        a.app.view.show_provider("codex");
+        assert_eq!(a.app.logo_levels(), [("Codex".to_string(), Some(20.0), Some(5.0))]);
+        a.app.view.set_mode(Some("split"));
+        assert_eq!(
+            a.app.logo_levels(),
+            [("Claude".to_string(), Some(30.0), Some(10.0)), ("Codex".to_string(), Some(20.0), Some(5.0))],
+            "both, in order"
+        );
+    }
+
+    #[test]
     fn a_switch_pins_the_last_image_at_once_and_stops_uploads_for_a_moment() {
         let a = app(quick(), json!({"slots": {"codex": "b"}, "render": "test-render"}));
         a.app.toggle();
@@ -629,6 +848,29 @@ pub mod tests {
         assert_eq!(a.ui.menus.load(Ordering::SeqCst), before + 2);
         a.app.notifications.send("x", "muted");
         assert!(a.notifier.sent.lk().is_empty());
+    }
+
+    #[test]
+    fn while_the_screen_is_away_the_usage_is_read_again_when_an_event_asks_for_it() {
+        let a = app(Settings { interval: 0.0, ..quick() }, json!({}));
+        a.display.failing_with(Some(crate::core::errors::DeviceError::Offline("no route to the screen".into())));
+        let runner = a.app.clone();
+        let t = std::thread::spawn(move || runner.run());
+        let wait_for = |what: &str, cond: &dyn Fn() -> bool| {
+            let started = std::time::Instant::now();
+            while !cond() {
+                assert!(started.elapsed() < std::time::Duration::from_secs(20), "timed out waiting for {what}");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        wait_for("the first read", &|| a.claude.calls.load(Ordering::SeqCst) >= 1);
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let before = a.claude.calls.load(Ordering::SeqCst);
+        assert_eq!(before, 1, "the retries every few seconds reuse the reading, they don't read again on a timer");
+        a.app.on_webhook(WebhookEvent::Hook { provider: "claude".into(), event: "Stop".into() });
+        wait_for("the read an event asks for", &|| a.claude.calls.load(Ordering::SeqCst) > before);
+        a.app.quit();
+        t.join().unwrap();
     }
 
     #[test]

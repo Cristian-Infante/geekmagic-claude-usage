@@ -19,6 +19,7 @@ pub enum Action {
     ToggleDimOnLock,
     SignIn(String),
     ToggleNotifications,
+    ToggleAutoSignIn,
     ToggleAgentEvents,
     TogglePauseOnLock,
     OpenLogs,
@@ -79,6 +80,7 @@ pub fn build(app: &TrayController) -> Vec<Item> {
         items: vec![
             Item::Submenu { text: "Iniciar sesión".into(), items: titles.iter().map(|(key, title)| command(title, None, Action::SignIn(key.clone()))).collect() },
             command("Notificaciones", Some(notifications.enabled()), Action::ToggleNotifications),
+            command("Pedir iniciar sesión si se cierra", Some(notifications.auto_signin()), Action::ToggleAutoSignIn),
             command("Avisar cuando un agente termine o te espere", Some(notifications.agent_events()), Action::ToggleAgentEvents),
             command("Pausar al bloquear el PC", Some(power.pause_on_lock()), Action::TogglePauseOnLock),
         ],

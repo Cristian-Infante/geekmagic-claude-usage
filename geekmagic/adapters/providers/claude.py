@@ -12,7 +12,7 @@ from geekmagic.adapters.providers import claude_logs
 from geekmagic.core import pace
 from geekmagic.core.model import Usage, Window
 from geekmagic.core.ports import Provider
-from geekmagic.core.errors import SignInNeeded, UsageError
+from geekmagic.core.errors import NoPlanLimits, SignInNeeded, UsageError
 from geekmagic.adapters.providers.executables import which
 
 
@@ -81,7 +81,10 @@ def _parse(text: str) -> Usage:
     session = _SESSION_RE.search(text)
     week = _WEEK_RE.search(text)
     if not session and not week:
-        raise UsageError("Could not find usage lines in /usage output:\n" + text)
+        message = "Could not find usage lines in /usage output:\n" + text
+        if "Total cost:" in text:  # the local cost summary Claude Code gives instead of the plan's limits
+            raise NoPlanLimits(message)
+        raise UsageError(message)
     return Usage(
         title="Claude",
         current=Window(float(session.group(1)) if session else None,

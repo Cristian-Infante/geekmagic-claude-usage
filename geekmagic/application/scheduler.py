@@ -155,6 +155,22 @@ class Scheduler:
                 log.warning("could not refresh the stored %s image", key, exc_info=True)
             return
 
+    def preview_offline(self) -> None:
+        """The screen isn't there: put what is already known on the simulated one at once, before the readings (which can
+        take a minute, or fail) are done. A view it has nothing for yet is left waiting rather than showing another one."""
+        s = self.screen
+        if s.ip and not s.offline:
+            return
+        if self.view.mode:
+            panels = self.panels(self.view.mode)
+            if panels:
+                s.show_locally(self.view.mode, panels)
+            return
+        good = self.usage.last_good.get(self.view.provider)
+        if good is not None:
+            usage, read_at = good
+            s.show_locally(self.view.provider, replace(usage, stale=time.monotonic() - read_at >= config.STALE_SECONDS))
+
     # --- the loop -------------------------------------------------------------------------------------------------
 
     def run(self) -> None:
@@ -177,6 +193,7 @@ class Scheduler:
                 continue
             provider = self.view.provider
             wait = self.interval
+            self.preview_offline()
             if any(self.signin.pending(p) for p in (self.providers if self.view.mode else [provider])):
                 wait = config.LOGIN_POLL  # someone is signing in right now: notice it as soon as it works
             # An agent started or stopped (and nothing else changed): redraw from the readings we already have.
@@ -190,18 +207,22 @@ class Scheduler:
                 self.wake.wait(wait)
                 continue
             if pending and pending[0] == provider and time.monotonic() - pending[2] < self.interval:
-                usage = pending[1]  # read moments ago but not delivered yet: don't query again
+                # read moments ago but not delivered yet: don't query again. It keeps the time it was read at, so it stops being
+                # "moments ago" after a while: a retry every few seconds, for as long as the screen is away, must not keep it
+                # fresh for ever (the usage would never be read again until the screen came back, and then show hours-old numbers).
+                usage, read_at = pending[1], pending[2]
             elif redraw_only and self.recently_read(provider):
-                usage = self.usage.last_good[provider][0]
+                usage, read_at = self.usage.last_good[provider]
             else:
                 usage = self.usage.fetch(provider) or self.signin.error_usage(provider)
+                read_at = time.monotonic()
             pending = None
             if usage is not None:
                 outcome = s.deliver(provider, usage)
                 if outcome == "cancelled":  # retry with the same data once the clicking settles
-                    pending = (provider, usage, time.monotonic())
-                elif outcome == "offline":  # retry soon, without querying usage again
-                    pending = (provider, usage, time.monotonic())
+                    pending = (provider, usage, read_at)
+                elif outcome == "offline":  # retry soon, without querying usage again (for a while: see above)
+                    pending = (provider, usage, read_at)
                     wait = config.RETRY_SECONDS
                     s.maybe_rediscover()
             self.refresh_other(provider)

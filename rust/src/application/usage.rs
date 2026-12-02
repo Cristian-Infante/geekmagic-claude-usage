@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::{json, Map, Value};
@@ -38,6 +39,12 @@ impl UsageHistory {
             let extra = points.len().saturating_sub(config::HISTORY_MAX);
             points.drain(..extra);
         }
+    }
+
+    /// Was this provider ever read? (Remembered across restarts, with the rest of the history.)
+    pub fn has_readings(&self, provider: &str) -> bool {
+        let prefix = format!("{provider}/");
+        self.points.lk().iter().any(|(key, points)| key.starts_with(&prefix) && !points.is_empty())
     }
 
     pub fn rates(&self, provider: &str, usage: &Usage) -> [Option<f64>; 2] {
@@ -171,11 +178,13 @@ pub struct UsageService {
     inner: Mutex<Inner>,
     on_read: OnceLock<OnRead>,
     on_failure: OnceLock<OnFailure>,
+    /// Counts the times a fresh read was asked for (a click, a webhook): what was read before is no longer "moments ago".
+    refresh_epoch: AtomicU64,
 }
 
 impl UsageService {
     pub fn new(providers: Arc<ProviderRegistry>, history: Arc<UsageHistory>, alert_tracker: Arc<AlertTracker>) -> Self {
-        Self { providers, history, alert_tracker, inner: Mutex::new(Inner::default()), on_read: OnceLock::new(), on_failure: OnceLock::new() }
+        Self { providers, history, alert_tracker, inner: Mutex::new(Inner::default()), on_read: OnceLock::new(), on_failure: OnceLock::new(), refresh_epoch: AtomicU64::new(0) }
     }
 
     pub fn set_on_read(&self, f: impl Fn(&str) + Send + Sync + 'static) {
@@ -216,15 +225,20 @@ impl UsageService {
             Err(e) => {
                 // an expected problem (not signed in...): its message says it all
                 log::warn!("fetch failed ({provider}): {e}");
+                let mut message = e.message.clone();
                 {
                     let mut i = self.inner.lk();
                     if e.sign_in_needed {
                         i.needs_login.insert(provider.to_string());
+                    } else if e.no_plan_limits && self.history.has_readings(provider) {
+                        // it gave limits before and now only a cost summary: its session is closed
+                        i.needs_login.insert(provider.to_string());
+                        message = format!("{} isn't signed in: it no longer shows your plan's limits.", self.providers.title_of(provider));
                     }
-                    i.errors.insert(provider.to_string(), e.message.clone());
+                    i.errors.insert(provider.to_string(), message.clone());
                 }
-                self.back_off(provider, &e.message);
-                self.failed(provider, &e.message);
+                self.back_off(provider, &message);
+                self.failed(provider, &message);
                 return None;
             }
         };
@@ -265,11 +279,18 @@ impl UsageService {
 
     /// Try every provider at the next cycle (you asked for it: a click, "Actualizar ahora", a webhook).
     pub fn reset_backoff(&self) {
+        self.refresh_epoch.fetch_add(1, Ordering::SeqCst);
         self.inner.lk().retry_at.clear();
+    }
+
+    /// Changes whenever a fresh read is asked for.
+    pub fn refresh_epoch(&self) -> u64 {
+        self.refresh_epoch.load(Ordering::SeqCst)
     }
 
     /// Forget when a provider was last read, so the next cycle that looks at it reads it again.
     pub fn forget_fetch(&self, provider: &str) {
+        self.refresh_epoch.fetch_add(1, Ordering::SeqCst);
         self.inner.lk().last_fetch.remove(provider);
     }
 

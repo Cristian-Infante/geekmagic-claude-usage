@@ -1,0 +1,26 @@
+// What Windows shows for the program itself: its icon (the app's logo, every size) and its name in the Task Manager.
+1 ICON "..\\assets\\geekmagic.ico"
+
+1 VERSIONINFO
+FILEVERSION 0,1,0,0
+PRODUCTVERSION 0,1,0,0
+FILEOS 0x40004
+FILETYPE 0x1
+{
+    BLOCK "StringFileInfo"
+    {
+        BLOCK "040904B0"
+        {
+            VALUE "FileDescription", "GeekMagic usage"
+            VALUE "ProductName", "GeekMagic usage"
+            VALUE "InternalName", "geekmagic-usage"
+            VALUE "OriginalFilename", "geekmagic-usage.exe"
+            VALUE "FileVersion", "0.1.0"
+            VALUE "ProductVersion", "0.1.0"
+        }
+    }
+    BLOCK "VarFileInfo"
+    {
+        VALUE "Translation", 0x409, 0x4B0
+    }
+}

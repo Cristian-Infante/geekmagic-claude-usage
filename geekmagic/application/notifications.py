@@ -1,4 +1,4 @@
-"""Desktop notifications, and the two switches that turn them off."""
+"""Desktop notifications, and the switches that turn them (and the sign-in prompts) off."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ class Notifications:
         self.backup = backup  # the system's own route, only if the primary couldn't (sending both shows every alert twice)
         self.enabled = True  # every notification
         self.agent_events = True  # the ones about an agent finishing or waiting for you
+        self.auto_signin = True  # a closed session opens that provider's sign-in by itself (else it only says so)
 
     def send(self, title: str, message: str) -> None:
         log.info("notification: %s - %s", title, message)
@@ -34,6 +35,7 @@ class Notifications:
     def restore(self, saved: dict) -> None:
         self.enabled = bool(saved.get("notify", True))
         self.agent_events = bool(saved.get("notify_done", True))
+        self.auto_signin = bool(saved.get("auto_signin", True))
 
     def snapshot(self) -> dict:
-        return {"notify": self.enabled, "notify_done": self.agent_events}
+        return {"notify": self.enabled, "notify_done": self.agent_events, "auto_signin": self.auto_signin}

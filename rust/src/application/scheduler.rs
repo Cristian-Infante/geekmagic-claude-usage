@@ -43,8 +43,8 @@ pub struct Scheduler {
     set_title: Arc<dyn Fn(&str) + Send + Sync>,
 }
 
-/// A reading awaiting delivery: (provider, what to draw, read at).
-type Pending = Option<(String, Data, f64)>;
+/// A reading awaiting delivery: (provider, what to draw, when it was read, `refresh_epoch` when it was).
+type Pending = Option<(String, Data, f64, u64)>;
 
 impl Scheduler {
     #[allow(clippy::too_many_arguments)]
@@ -214,6 +214,27 @@ impl Scheduler {
         }
     }
 
+    /// The screen isn't there: put what is already known on the simulated one at once, before the readings (which can take a
+    /// minute, or fail) are done. A view it has nothing for yet is left waiting rather than showing another one.
+    pub fn preview_offline(&self) {
+        let s = &self.screen;
+        if !s.ip().is_empty() && !s.is_offline() {
+            return;
+        }
+        if let Some(mode) = self.view.mode() {
+            let panels = self.panels(&mode);
+            if !panels.is_empty() {
+                s.show_locally(&mode, Data::Panels(panels));
+            }
+            return;
+        }
+        let provider = self.view.provider();
+        if let Some((mut usage, read_at)) = self.usage.last_good(&provider) {
+            usage.stale = mono() - read_at >= config::STALE_SECONDS;
+            s.show_locally(&provider, Data::One(usage));
+        }
+    }
+
     // --- the loop -------------------------------------------------------------------------------------------
 
     pub fn run(&self) {
@@ -253,6 +274,7 @@ impl Scheduler {
         let provider = self.view.provider();
         let mode = self.view.mode();
         let mut wait = self.heartbeat();
+        self.preview_offline();
         let watched = if mode.is_some() { self.providers.keys() } else { vec![provider.clone()] };
         if watched.iter().any(|p| self.signin.pending(p)) {
             wait = config::LOGIN_POLL; // someone is signing in right now: notice it as soon as it works
@@ -269,19 +291,30 @@ impl Scheduler {
             self.wake.wait(wait);
             return;
         }
-        let data: Option<Data> = match pending.take() {
-            // read moments ago but not delivered yet: don't query again
-            Some((p, data, at)) if p == provider && mono() - at < config::REUSE_WITHIN => Some(data),
-            _ if redraw_only && self.recently_read(&provider) => self.usage.last_good(&provider).map(|(u, _)| Data::One(u)),
-            _ => self.usage.fetch(&provider).map(Data::One).or_else(|| self.signin.error_usage(&provider).map(Data::Error)),
+        // Read moments ago but not delivered yet: don't query again. The reading keeps the time it was read at (a retry every few
+        // seconds must not keep it "moments ago" for ever, or the usage would never be read again while the screen is away) and
+        // is dropped when a fresh read is asked for (a click, a webhook). With the screen away "moments ago" is as long as the
+        // fallback refresh: nothing is read on a timer just because the screen is off; an event reads it.
+        let epoch = self.usage.refresh_epoch();
+        let reuse_for = if s.is_offline() { self.heartbeat() } else { config::REUSE_WITHIN };
+        let (data, read_at): (Option<Data>, f64) = match pending.take() {
+            Some((p, data, at, e)) if p == provider && e == epoch && mono() - at < reuse_for => (Some(data), at),
+            _ if redraw_only && self.recently_read(&provider) => match self.usage.last_good(&provider) {
+                Some((u, at)) => (Some(Data::One(u)), at),
+                None => (None, mono()),
+            },
+            _ => {
+                let data = self.usage.fetch(&provider).map(Data::One).or_else(|| self.signin.error_usage(&provider).map(Data::Error));
+                (data, mono())
+            }
         };
         if let Some(data) = data {
             match s.deliver(&provider, data.clone()) {
                 // retry with the same data once the clicking settles
-                Outcome::Cancelled => *pending = Some((provider.clone(), data, mono())),
-                // retry soon, without querying usage again
+                Outcome::Cancelled => *pending = Some((provider.clone(), data, read_at, epoch)),
+                // retry soon, without querying usage again (for a while: see above)
                 Outcome::Offline => {
-                    *pending = Some((provider.clone(), data, mono()));
+                    *pending = Some((provider.clone(), data, read_at, epoch));
                     wait = config::RETRY_SECONDS;
                     s.maybe_rediscover();
                 }

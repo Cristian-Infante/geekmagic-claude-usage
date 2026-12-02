@@ -13,6 +13,7 @@ pub const DISCOVER_RETRY: f64 = 30.0; // while there's no address at all, how of
 pub const LOCK_POLL: f64 = 3.0; // between checks of whether the computer got locked / unlocked
 pub const PAUSE_POLL: f64 = 5.0; // while paused, how often the worker looks again
 pub const LOGIN_COOLDOWN: f64 = 300.0; // a sign-in window isn't opened again for the same provider within this many seconds
+pub const SIGNIN_CONFIRM_READS: u32 = 2; // failed reads in a row that must say "signed out" before it is announced and its sign-in opened
 pub const LOGIN_POLL: f64 = 10.0; // while one is being signed in, how often its usage is tried again
 pub const LOCAL_STATS_EVERY: f64 = 600.0; // the providers' local activity counts are refreshed at most this often
 pub const LOCAL_STATS_RETRY: f64 = 60.0; // ...or this often while one of them is still missing (it failed)

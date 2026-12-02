@@ -1,7 +1,9 @@
 """The tray as the screen: with no GeekMagic to reach, the pictures are still drawn and kept, a click on the icon opens the
 simulated screen, and a click inside it goes on to the next provider."""
+import time
 import unittest
 
+from geekmagic.application import config
 from geekmagic.application.local_screen import LocalScreen
 from tests.support import AppTestCase, FakeRenderer, capture_screen, fake_fetchers, usage
 
@@ -87,6 +89,52 @@ class OfflineDrawingTests(AppTestCase):
 
         app = self.make(None, renderer=Broken())
         self.assertEqual(app.screen.deliver("claude", usage(42)), "offline")
+        self.assertIsNone(app.screen.local.latest())
+
+
+class PreviewOfflineTests(AppTestCase):
+    """Switching view with no screen: the simulated one gets what is known at once, not after a slow (or failed) reading."""
+
+    def offline_app(self):
+        app = self.make()
+        app.screen.offline = True
+        return app
+
+    def test_a_single_view_shows_its_last_reading_and_dims_it_once_it_is_old(self):
+        app = self.offline_app()
+        self.assertIsNone(app.screen.local.latest(), "nothing known yet: it waits")
+        app.scheduler.preview_offline()
+        self.assertIsNone(app.screen.local.latest())
+        app.usage.last_good["claude"] = (usage(10), time.monotonic())
+        with capture_screen() as drawn:
+            app.scheduler.preview_offline()
+            self.assertEqual(app.screen.local.latest()[0], "claude")
+            self.assertFalse(drawn.single[-1][0].stale)
+            app.usage.last_good["claude"] = (usage(10), time.monotonic() - config.STALE_SECONDS - 1)
+            app.scheduler.preview_offline()
+        self.assertTrue(drawn.single[-1][0].stale, "an old reading is shown as the real screen would: dimmed and dated")
+
+    def test_it_follows_the_view_and_never_shows_another_ones_picture(self):
+        app = self.offline_app()
+        app.usage.last_good["claude"] = (usage(10), time.monotonic())
+        app.scheduler.preview_offline()
+        app.select("codex")
+        self.assertIsNone(app.screen.local.latest(), "nothing known for Codex: not Claude's picture")
+        app.usage.last_good["codex"] = (usage(20, title="Codex"), time.monotonic())
+        app.scheduler.preview_offline()
+        self.assertEqual(app.screen.local.latest()[0], "codex")
+
+    def test_a_view_of_both_is_drawn_from_what_is_known(self):
+        app = self.offline_app()
+        app.usage.last_good["claude"] = (usage(10), time.monotonic())
+        app.view.mode = "split"
+        app.scheduler.preview_offline()
+        self.assertEqual(app.screen.local.latest()[0], "split")
+
+    def test_with_the_screen_there_it_does_nothing(self):
+        app = self.make()
+        app.usage.last_good["claude"] = (usage(10), time.monotonic())
+        app.scheduler.preview_offline()
         self.assertIsNone(app.screen.local.latest())
 
 

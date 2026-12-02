@@ -7,3 +7,4 @@ TRAY_SCRIPT = ROOT / "tray.py"  # what the start-at-login entry runs
 LOG_PATH = ROOT / "tray.log"
 LOCK_PATH = ROOT / "tray.lock"  # held by the running app, see system.single_instance
 STATE_PATH = ROOT / "tray_state.json"  # remembered between runs
+ICON_PATH = ROOT / "assets" / "geekmagic.ico"  # the logo (geekmagic.png beside it, for where an .ico isn't used)

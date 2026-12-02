@@ -36,7 +36,7 @@ class MenuTests(AppTestCase):
                          [f"Brillo {level} %" for level in config.DEFAULT_BRIGHTNESS_CHOICES])
         self.assertIn("Atenuar al bloquear el PC", sub["Pantalla"])
         self.assertTrue(any(x.startswith("Modo nocturno") for x in sub["Pantalla"]))
-        self.assertEqual(sub["Opciones"], ["Iniciar sesión", "Notificaciones", "Avisar cuando un agente termine o te espere", "Pausar al bloquear el PC"])
+        self.assertEqual(sub["Opciones"], ["Iniciar sesión", "Notificaciones", "Pedir iniciar sesión si se cierra", "Avisar cuando un agente termine o te espere", "Pausar al bloquear el PC"])
         self.assertEqual(sub["Más vistas"], ["Proyectos y modelos", "Horas pico"])
 
     def test_there_is_a_provider_item_for_each_provider_the_app_knows(self):

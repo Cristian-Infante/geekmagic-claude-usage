@@ -16,12 +16,21 @@ impl Rgba {
         Self { w, h, px: vec![0; w * h * 4] }
     }
 
-    fn put(&mut self, x: i32, y: i32, c: Rgb) {
+    /// One opaque pixel (nothing happens outside the picture).
+    pub fn put(&mut self, x: i32, y: i32, c: Rgb) {
         if x < 0 || y < 0 || x as usize >= self.w || y as usize >= self.h {
             return;
         }
         let i = (y as usize * self.w + x as usize) * 4;
         self.px[i..i + 4].copy_from_slice(&[c.0, c.1, c.2, 255]);
+    }
+
+    /// Make one pixel transparent again.
+    pub fn clear(&mut self, x: i32, y: i32) {
+        if x >= 0 && y >= 0 && (x as usize) < self.w && (y as usize) < self.h {
+            let i = (y as usize * self.w + x as usize) * 4;
+            self.px[i..i + 4].copy_from_slice(&[0, 0, 0, 0]);
+        }
     }
 
     /// Filled rectangle, both corners included.

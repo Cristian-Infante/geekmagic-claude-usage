@@ -86,7 +86,9 @@ pub fn parse(text: &str) -> Result<Usage, UsageError> {
     let now = Local::now();
     let (session, week) = (SESSION_RE.captures(text), WEEK_RE.captures(text));
     if session.is_none() && week.is_none() {
-        return Err(UsageError::new(format!("Could not find usage lines in /usage output:\n{text}")));
+        let message = format!("Could not find usage lines in /usage output:\n{text}");
+        // the local cost summary Claude Code gives instead of the plan's limits
+        return Err(if text.contains("Total cost:") { UsageError::no_limits(message) } else { UsageError::new(message) });
     }
     Ok(Usage::new("Claude", window_of(session, now), window_of(week, now), now))
 }

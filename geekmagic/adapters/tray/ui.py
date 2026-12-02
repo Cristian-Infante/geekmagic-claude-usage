@@ -14,8 +14,9 @@ from geekmagic.adapters.tray.simulator import SimulatorWindow
 
 
 class TrayUi:
-    def __init__(self, log_path: Path) -> None:
+    def __init__(self, log_path: Path, logo: Path | None = None) -> None:
         self.log_path = log_path
+        self.logo = logo  # the app's logo (an .ico), for the simulated screen's window
         self.icon: pystray.Icon | None = None
         self.simulator: SimulatorWindow | None = None
         self.titles: dict[str, str] = {}
@@ -26,7 +27,8 @@ class TrayUi:
         """Build the icon and its menu for `controller` (which already exists: the menu shows and changes its state)."""
         self.titles = controller.providers.titles
         # the simulated screen shows the pictures the app draws for the device; a click in it goes on to the next provider
-        self.simulator = SimulatorWindow(controller.screen.local.latest, controller.toggle, lambda: "GeekMagic (simulada)")
+        self.simulator = SimulatorWindow(controller.screen.local.latest, controller.toggle, lambda: "GeekMagic (simulada)",
+                                         logo=self.logo, levels=controller.logo_levels)
         self.icon = pystray.Icon("geekmagic-usage", icon_for(controller.view.key, self.titles), controller.tooltip(),
                                  menu=build_menu(controller, self.open_logs))
 

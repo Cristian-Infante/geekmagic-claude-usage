@@ -119,6 +119,13 @@ The menu, top to bottom (its labels are in Spanish; the English is in brackets):
   click *inside* the window goes on to the next provider, and the right-click menu still
   picks any view. **Pantalla simulada** in the menu opens it even when the real screen
   is there. (macOS: the picture opens in the system viewer.)
+- **Logo.** The app has its own (`assets/geekmagic.ico` and `.png`, drawn by `python scripts/make_icons.py`): Claude's mascot
+  over the two usage bars. The simulated screen's window uses it for its title bar and its taskbar button, instead of Tk's
+  default, and the bars are **live**: session and week of the provider on screen, filled as far as the usage is, yellow from
+  70 % and red from 90 % like on the screen. In a view of both (split, stats...) there is room for neither mascot, so it
+  shows four bars, Claude's two and Codex's two, in each one's own colours. (The taskbar button exists only while that
+  window is open; the tray icon itself stays the mascot of the provider on screen, and the process in the Task Manager is
+  still `pythonw.exe`, a name that belongs to Python.)
 - **After an update** the images stored on the device were drawn by the old
   code, so the app redraws them once in the background (one per cycle) instead
   of leaving old labels or colours there until you open each view.
@@ -133,16 +140,29 @@ login` or `codex login`. Approve it in the browser that opens and the screen fil
 in by itself, within seconds (it looks again every 10 s while a sign-in is pending).
 
 - **When it opens:** when you pick a signed-out provider (the menu or the
-  click). Not again for 5 minutes, so cycling past it with the click doesn't pile
+  click), and **by itself when a session gets closed** while the app runs (see
+  below). Not again for 5 minutes, so cycling past it with the click doesn't pile
   up windows. **Opciones ▸ Iniciar sesión** opens it on demand for either provider.
+- **A session that closes while the app runs** (Claude or Codex): when two reads in
+  a row say it is signed out, the app notifies **"Se cerró la sesión"** once and opens
+  that provider's sign-in, to ask you to sign in again (a read that works clears it, so
+  the next time it closes is announced again). **Opciones ▸ Pedir iniciar sesión si se
+  cierra** turns the window opening off (it then only notifies); it is remembered.
 - **What the screen says meanwhile:** the provider's screen shows **"Sign-in
   needed"** and what to do, instead of nothing. If its CLI isn't installed it says
   how to install it. In the split and stats views the panel keeps its place with
   dashes until it can be read.
 - **How it knows it's signed out:** a read fails for that reason (each CLI says so
-  in its own way). A timeout or a network error never opens a window.
-- A provider that *was* working and then fails keeps its last numbers, dimmed
-  (see [Stale data](#stale-data)).
+  in its own way). Claude Code, signed out, answers either with `Not logged in` or
+  with only its local cost summary and no plan limits; the second counts as signed out
+  only for a provider that gave limits before (the history remembers that across
+  restarts), since an API key has no limits either. A timeout or a network error never
+  opens a window.
+- A provider whose **session closed** shows **"Sign-in needed"** on its screen, not its
+  old numbers. One that merely can't be refreshed keeps its last numbers, dimmed (see
+  [Stale data](#stale-data)).
+- The usage is read again while the screen is away: the reading waiting to be delivered
+  keeps its own age, so a screen that is switched off doesn't freeze the numbers.
 
 ### Split view
 

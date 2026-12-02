@@ -4,6 +4,8 @@ import logging
 import time
 import unittest
 from io import BytesIO
+from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 from PIL import Image
 
@@ -33,6 +35,34 @@ class DecodeTests(unittest.TestCase):
         self.assertEqual(len(frames), 2)
         self.assertEqual([f.getpixel((5, 5)) for f in frames], [(255, 0, 0), (0, 0, 255)])
         self.assertEqual(frames[0].size, (SIDE, SIDE))
+
+
+class LogoTests(unittest.TestCase):
+    """The window carries the app's logo, not Tk's feather; a missing logo is only a missing logo."""
+
+    def window(self, logo):
+        return SimulatorWindow(lambda: None, lambda: None, lambda: "t", logo=logo)
+
+    def test_on_windows_the_ico_is_the_default_icon_of_the_window(self):
+        root, logo = MagicMock(), Path("assets/geekmagic.ico")
+        with patch("sys.platform", "win32"):
+            self.window(logo)._apply_logo(MagicMock(), root)
+        root.iconbitmap.assert_called_once_with(default=str(logo))
+
+    def test_elsewhere_the_png_beside_it_is_used(self):
+        root, tk = MagicMock(), MagicMock()
+        with patch("sys.platform", "linux"):
+            kept = self.window(Path("assets/geekmagic.ico"))._apply_logo(tk, root)
+        tk.PhotoImage.assert_called_once_with(file=str(Path("assets/geekmagic.png")))
+        root.iconphoto.assert_called_once_with(True, kept)
+
+    def test_no_logo_or_one_that_cannot_be_loaded_changes_nothing_and_raises_nothing(self):
+        root = MagicMock()
+        self.assertIsNone(self.window(None)._apply_logo(MagicMock(), root))
+        root.iconbitmap.assert_not_called()
+        root.iconbitmap.side_effect = RuntimeError("bad icon file")
+        with patch("sys.platform", "win32"), self.assertLogs("tray", "WARNING"):
+            self.assertIsNone(self.window(Path("missing.ico"))._apply_logo(MagicMock(), root))
 
 
 def tk_available() -> bool:

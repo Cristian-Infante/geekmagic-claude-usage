@@ -43,7 +43,7 @@ def build_tray_controller(ui, *, ip: str | None, interval: int, animation: str, 
 def run_tray(ip, interval, animation, provider, night_hours, night_level) -> None:
     """Show the tray icon and keep the screen up to date until it is quit."""
     from geekmagic.adapters.tray.ui import TrayUi  # (needs a desktop session: imported only when it's going to run)
-    ui = TrayUi(paths.LOG_PATH)
+    ui = TrayUi(paths.LOG_PATH, paths.ICON_PATH)
     controller = build_tray_controller(ui, ip=ip, interval=interval, animation=animation, provider=provider,
                                        night_hours=night_hours, night_level=night_level)
     ui.attach(controller)
